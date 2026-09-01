@@ -224,7 +224,8 @@ void GPPrimSetTex(u32 tbp, u32 tbw, u32 texwidthlog2, u32 texheightlog2,
     /* Capture the binding so the next GPPrimTexRect can use it. The
        legacy pipeline took tbp / cbp in TBP units (256-byte blocks)
        and tbw in pixels; gsKit's GSTEXTURE wants Vram in bytes and
-       TBW in 64-pixel units, so convert here. */
+       TBW in 64-pixel units, so convert here. gsKit internally
+       converts to the GS's 64-byte TEX0.TBW based on the PSM. */
     _gpprim_curTex.Width   = 1U << texwidthlog2;
     _gpprim_curTex.Height  = 1U << texheightlog2;
     _gpprim_curTex.PSM     = tpsm;
@@ -274,7 +275,9 @@ void GPPrimUploadTexture(int TBP, int TBW, int xofs, int yofs,
            were dividing again right before the call, which placed
            the upload 256x closer to the start of VRAM than the
            sampler later read from - the textures landed in the
-           wrong page and every textured prim came out blank. */
+           wrong page and every textured prim came out blank.
+           gsKit internally converts TBW from 64-pixel units to the
+           GS's 64-byte DBW based on the PSM. */
         u32 tbp_bytes = (u32)TBP * 256U;
         u32 tbw_pages = (u32)TBW / 64U;
         if (tbw_pages == 0) {

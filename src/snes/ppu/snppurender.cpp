@@ -116,6 +116,17 @@ static void _BuildPlaneLookup()
 		_SnesPPU_HFlipLookup[0][i] = i;
 		_SnesPPU_HFlipLookup[1][i] = _HFlipBits(i);
 	}
+
+	#if CODE_PLATFORM == CODE_PS2
+	/* Estes lookups somam exatamente 4,5 KiB e permanecem acima do buffer
+	   temporario do mixer SPC. O caminho BG passa a le-los no scratchpad,
+	   deixando o pequeno D-cache da EE disponivel para VRAM e estado PPU. */
+	memcpy((void *)PS2MEM_SNES_LOOKUP_ADDR,
+		_SnesPPU_PlaneLookup, sizeof(_SnesPPU_PlaneLookup));
+	memcpy((void *)(PS2MEM_SNES_LOOKUP_ADDR +
+			sizeof(_SnesPPU_PlaneLookup)),
+		_SnesPPU_HFlipLookup, sizeof(_SnesPPU_HFlipLookup));
+	#endif
 }
 
 void _DrawMask(Uint32 *pDest, SNMaskT *pMask, Int32 nPixels)
@@ -176,7 +187,10 @@ void SnesPPURender::RenderLine16(Int32 iLine)
 
 void SnesPPURender::UpdateCGRAM(Uint32 uAddr, Uint16 uData)
 {
-	if (m_pRenderInfo && m_pBlend)
+	/* A video-skipped frame still updates emulated CGRAM in SnesPPU.  The
+	   following rendered frame begins with UPDATE_ALL and uploads the complete
+	   palette, so touching GS/CLUT state here would be pure duplicate work. */
+	if (m_pTarget && m_pRenderInfo && m_pBlend)
 	{
 		m_pBlend->UpdatePaletteEntry(&m_pRenderInfo->BlendInfo, uAddr, uData, m_pPPU->GetIntensity());
 	}
@@ -426,7 +440,8 @@ void SnesPPURender::BeginRender(CRenderSurface *pTarget)
 void SnesPPURender::EndRender()
 {
     #if CODE_PLATFORM == CODE_PS2
-    DmaSyncSprToRam();
+	if (m_pTarget)
+		DmaSyncSprToRam();
     #endif
 
 	if (m_pTarget)

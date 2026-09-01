@@ -9,11 +9,22 @@
 #include "snppu.h"
 #include "snppurender.h"
 #include "snppuchrcache.h"
+#include "snppumode7.h"
 #include "rendersurface.h"
 #include "snmask.h"
 #include "prof.h"
 #include "sndbglog.h"
-//#include "ps2mem.h"
+#if CODE_PLATFORM == CODE_PS2
+#include "ps2mem.h"
+#define SNPPU_BG_PLANE_LOOKUP \
+	((SnesChrLookupT *)PS2MEM_SNES_LOOKUP_ADDR)
+#define SNPPU_BG_HFLIP_LOOKUP \
+	((Uint8 (*)[256])(PS2MEM_SNES_LOOKUP_ADDR + \
+		sizeof(_SnesPPU_PlaneLookup)))
+#else
+#define SNPPU_BG_PLANE_LOOKUP (_SnesPPU_PlaneLookup)
+#define SNPPU_BG_HFLIP_LOOKUP (_SnesPPU_HFlipLookup)
+#endif
 
 #define SNPPU_BGPLANE_SIZE 48
 #define SNPPURENDER_CHR64 (TRUE)
@@ -212,10 +223,10 @@ struct SNPPUBg8FlipT
 
 static SNPPUBg8FlipT _FlipTable8[4]=
 {
-	{0, _SnesPPU_HFlipLookup[1], &_SnesPPU_PlaneLookup[0]},
-	{0, _SnesPPU_HFlipLookup[0], &_SnesPPU_PlaneLookup[1]},
-	{7, _SnesPPU_HFlipLookup[1], &_SnesPPU_PlaneLookup[0]},
-	{7, _SnesPPU_HFlipLookup[0], &_SnesPPU_PlaneLookup[1]}
+	{0, SNPPU_BG_HFLIP_LOOKUP[1], &SNPPU_BG_PLANE_LOOKUP[0]},
+	{0, SNPPU_BG_HFLIP_LOOKUP[0], &SNPPU_BG_PLANE_LOOKUP[1]},
+	{7, SNPPU_BG_HFLIP_LOOKUP[1], &SNPPU_BG_PLANE_LOOKUP[0]},
+	{7, SNPPU_BG_HFLIP_LOOKUP[0], &SNPPU_BG_PLANE_LOOKUP[1]}
 };
 
 //////////////////////////////////////////////////////////////////////////
@@ -333,28 +344,20 @@ static void _MosaicBGPlanar(Uint8 *pLine, Int32 nTotalPixels, Uint32 uMosaic)
 
 void _ClearLine8(Uint8 *pLine8, Uint8 *pLineP, Int32 nPixels, Uint8 uColor, Uint32 uBGMask)
 {
-	while (nPixels > 0)
+	if (nPixels > 0)
 	{
-		pLine8[0] = uColor;
-		pLineP[0] = uBGMask;
-
-		pLine8++;
-		pLineP++;
-		nPixels--;
+		/* As duas saidas sao planos de bytes. O Makefile desliga a
+		   transformacao automatica de loops em memset, entao a chamada
+		   explicita usa a rotina otimizada do PS2SDK. */
+		memset(pLine8, uColor, (size_t)nPixels);
+		memset(pLineP, (Uint8)uBGMask, (size_t)nPixels);
 	}
-
 }
 
 void _ClearLine8(Uint8 *pLine8, Int32 nPixels, Uint8 uColor)
 {
-	while (nPixels > 0)
-	{
-		pLine8[0] = uColor;
-
-		pLine8++;
-		nPixels--;
-	}
-
+	if (nPixels > 0)
+		memset(pLine8, uColor, (size_t)nPixels);
 }
 
 #if !SNPPURENDER_CHR64
@@ -540,6 +543,9 @@ static void _FetchCHR(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, struct 
 static void _FetchCHR2_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask, Uint64 *pPalLookup)
 {
 	const SNPPUBg8FlipT *pFlip;
+	#if SNDBG_LOG
+	Uint32 uPreviousRowKey = 0xFFFFFFFFu;
+	#endif
 
 	PROF_ENTER("_FetchCHR2_64");
 	while (nTiles > 0)
@@ -557,6 +563,14 @@ static void _FetchCHR2_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		uRowAddr = uTileAddr +
 			((uScrollY + pTiles->uOffsetY) ^ pFlip->uFlipXOR);
 
+		#if SNDBG_LOG
+		{
+			Uint32 uRowKey = uRowAddr | ((pTiles->uFlip & 1u) << 15);
+			if (uRowKey == uPreviousRowKey) g_DbgBGChrRepeatRows++;
+			uPreviousRowKey = uRowKey;
+		}
+		#endif
+
 		#if SNPPU_BG_CACHE
 		if (SnesPPUChrCacheLookup2(&_SnesPPU_ChrCache, uRowAddr,
 			(pTiles->uFlip & 1) != 0, &uTile0, &uMask))
@@ -570,14 +584,14 @@ static void _FetchCHR2_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 			const SnesPPUTile2T *pTile2 =
 				(const SnesPPUTile2T *)(pVram + uRowAddr);
 			const SnesChrLookup64T *pLookup =
-				(const SnesChrLookup64T *)&_SnesPPU_PlaneLookup[0];
+				(const SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[0];
 			Uint32 uPlane0 = pTile2->uPlane01[0][0];
 			Uint32 uPlane1 = pTile2->uPlane01[0][1];
 
 			#if SNDBG_LOG
 			g_DbgBGCacheMisses++;
 			#endif
-			uMask = _SnesPPU_HFlipLookup[1][uPlane0 | uPlane1];
+			uMask = SNPPU_BG_HFLIP_LOOKUP[1][uPlane0 | uPlane1];
 			uTile0  = (*pLookup)[uPlane0] << 0;
 			uTile0 |= (*pLookup)[uPlane1] << 1;
 			SnesPPUChrCacheStore2(&_SnesPPU_ChrCache, uRowAddr,
@@ -599,6 +613,10 @@ static void _FetchCHR2_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 			uTile0  = (*pLookup)[uPlane0] << 0;
 			uTile0 |= (*pLookup)[uPlane1] << 1;
 		}
+		#endif
+
+		#if SNDBG_LOG
+		if (!uMask) g_DbgBGChrBlankRows++;
 		#endif
 
 		// A paleta fica fora do cache: a mesma arte serve a qualquer CGRAM.
@@ -630,6 +648,9 @@ static void _FetchCHR2_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRenderTileT *pTiles, Int32 nTiles, Uint32 uScrollY, Uint8 *pDest, Uint8 *pMask)
 {
 	const SNPPUBg8FlipT *pFlip;
+	#if SNDBG_LOG
+	Uint32 uPreviousRowKey = 0xFFFFFFFFu;
+	#endif
 
 	PROF_ENTER("_FetchCHR4_64");
 
@@ -648,6 +669,14 @@ static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 		uRowAddr = uTileAddr +
 			((uScrollY + pTiles->uOffsetY) ^ pFlip->uFlipXOR);
 
+		#if SNDBG_LOG
+		{
+			Uint32 uRowKey = uRowAddr | ((pTiles->uFlip & 1u) << 15);
+			if (uRowKey == uPreviousRowKey) g_DbgBGChrRepeatRows++;
+			uPreviousRowKey = uRowKey;
+		}
+		#endif
+
 		#if SNPPU_BG_CACHE
 		if (SnesPPUChrCacheLookup4(&_SnesPPU_ChrCache, uRowAddr,
 			(pTiles->uFlip & 1) != 0, &uTile0, &uMask))
@@ -661,7 +690,7 @@ static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 			const SnesPPUTile4T *pTile4 =
 				(const SnesPPUTile4T *)(pVram + uRowAddr);
 			const SnesChrLookup64T *pLookup =
-				(const SnesChrLookup64T *)&_SnesPPU_PlaneLookup[0];
+				(const SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[0];
 			Uint32 uPlane0 = pTile4->uPlane01[0][0];
 			Uint32 uPlane1 = pTile4->uPlane01[0][1];
 			Uint32 uPlane2 = pTile4->uPlane23[0][0];
@@ -670,7 +699,7 @@ static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 			#if SNDBG_LOG
 			g_DbgBGCacheMisses++;
 			#endif
-			uMask = _SnesPPU_HFlipLookup[1]
+			uMask = SNPPU_BG_HFLIP_LOOKUP[1]
 				[uPlane0 | uPlane1 | uPlane2 | uPlane3];
 			uTile0  = (*pLookup)[uPlane0] << 0;
 			uTile0 |= (*pLookup)[uPlane1] << 1;
@@ -699,6 +728,10 @@ static void _FetchCHR4_64(const Uint16 *pVram, Uint32 uBaseAddr, const SnesRende
 			uTile0 |= (*pLookup)[uPlane2] << 2;
 			uTile0 |= (*pLookup)[uPlane3] << 3;
 		}
+		#endif
+
+		#if SNDBG_LOG
+		if (!uMask) g_DbgBGChrBlankRows++;
 		#endif
 
 		// Paleta fora da entrada para maximizar o reaproveitamento seguro.
@@ -840,7 +873,8 @@ static void _FetchCHR_64(Uint8 *pLine, SnesPPU *pPPU, SnesBGInfoT *pBGInfo, stru
 static void _RenderBGData_O(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint32 uScrollX, Int32 nTiles)
 {
 	Uint16 *pMaskData;
-	SnesChrLookup64T *pLookup64 = (SnesChrLookup64T *)&_SnesPPU_PlaneLookup[1];
+	SnesChrLookup64T *pLookup64 =
+		(SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[1];
 
 	pSrc8    += (uScrollX & 7);
 	pMaskData = (Uint16 *)pBGMask->uMask8;
@@ -914,7 +948,8 @@ static void _RenderBGData_O(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint3
 static void _RenderBGData(Uint8 *pLine8, Uint8 *pSrc8, SNMaskT *pBGMask, Uint32 uScrollX, Int32 nTiles)
 {
 	Uint16 *pMaskData;
-	SnesChrLookup64T *pLookup64 = (SnesChrLookup64T *)&_SnesPPU_PlaneLookup[1];
+	SnesChrLookup64T *pLookup64 =
+		(SnesChrLookup64T *)&SNPPU_BG_PLANE_LOOKUP[1];
 
 	pSrc8    += (uScrollX & 7);
 	pMaskData = (Uint16 *)pBGMask->uMask8;
@@ -1302,16 +1337,17 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 		Uint8 *pHFlip;
 #endif
 		Uint32 uTile;
+		const Uint32 uPalette = _SnesPPU_Obj4PalLookup[pObj->uPal];
 
 #if !SNPPU_OBJ_CACHE
 		if (pObj->bHFlip)
 		{
-			pLookup = &_SnesPPU_PlaneLookup[1];
-			pHFlip  = _SnesPPU_HFlipLookup[0];
+			pLookup = &SNPPU_BG_PLANE_LOOKUP[1];
+			pHFlip  = SNPPU_BG_HFLIP_LOOKUP[0];
 		} else
 		{
-			pLookup = &_SnesPPU_PlaneLookup[0];
-			pHFlip  = _SnesPPU_HFlipLookup[1];
+			pLookup = &SNPPU_BG_PLANE_LOOKUP[0];
+			pHFlip  = SNPPU_BG_HFLIP_LOOKUP[1];
 		}
 #endif
 
@@ -1328,7 +1364,10 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 		Uint32 uRow  = ((pObj->uTile >> 4) + (ObjY >> 3)) & 0x0F;
 		Uint32 uCol0 = pObj->uTile & 0x0F;
 		Uint32 uYoff = ObjY & 7;
-		Int32  iTileX = 0;
+		Int32 iTileX;
+		Int32 nTileCount;
+		Int32 iCol;
+		Int32 iColStep;
 
 #if SNDBG_DEEP
 		if (bTrace)
@@ -1371,58 +1410,40 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 				(unsigned)uLastAddr, (unsigned)uTraceHash);
 		}
 #endif
+		_SnesPPUOBJCountedTileRange(pObj->uPosX, ObjX, pObj->uWidth,
+			&iTileX, &nTileCount);
+		ObjX += iTileX << 3;
+		uSize = nTileCount << 3;
+		if (pObj->bHFlip)
+		{
+			iCol = (pObj->uWidth >> 3) - 1 - iTileX;
+			iColStep = -1;
+		} else
+		{
+			iCol = iTileX;
+			iColStep = 1;
+		}
 
 		while (uSize > 0)
 		{
-			if (_SnesPPUOBJTileCountedX(pObj->uPosX, ObjX))
-			{
-				Int32 iCol = _SnesPPUOBJSourceColumn(iTileX,
-				                                           pObj->uWidth,
-				                                           pObj->bHFlip);
-				uTile = (uRow << 4) | ((uCol0 + iCol) & 0x0F);
-				uTileAddr = uBaseAddr + uTile * 16;
-				if (bSecondTable)
-					uTileAddr += uNameSelect;
-				Uint32 uRowAddr = (uTileAddr & 0x7FFF) + uYoff;
-				Uint32 uPalette;
-				// get palette bits
-				uPalette = _SnesPPU_Obj4PalLookup[pObj->uPal];
+			uTile = (uRow << 4) | ((uCol0 + iCol) & 0x0F);
+			uTileAddr = uBaseAddr + uTile * 16;
+			if (bSecondTable)
+				uTileAddr += uNameSelect;
+			Uint32 uRowAddr = (uTileAddr & 0x7FFF) + uYoff;
 
 #if SNPPU_OBJ_CACHE
-				{
-					Uint64 uRowData;
+			{
+				Uint64 uRowData;
 
-					if (SnesPPUChrCacheLookup4(&_SnesPPU_ChrCache,
-						uRowAddr, pObj->bHFlip, &uRowData, &uOpaque))
-					{
+				if (SnesPPUChrCacheLookup4(&_SnesPPU_ChrCache,
+					uRowAddr, pObj->bHFlip, &uRowData, &uOpaque))
+				{
 #if SNDBG_LOG
-						uCacheHits++;
+					uCacheHits++;
 #endif
-					}
-					else
-					{
-						const SnesPPUTile4T *pTile4 =
-							(const SnesPPUTile4T *)(pVram + uRowAddr);
-						Uint32 uPlane0 = pTile4->uPlane01[0][0];
-						Uint32 uPlane1 = pTile4->uPlane01[0][1];
-						Uint32 uPlane2 = pTile4->uPlane23[0][0];
-						Uint32 uPlane3 = pTile4->uPlane23[0][1];
-#if SNDBG_LOG
-						uCacheMisses++;
-#endif
-						_DecodeOBJRow4(&_SnesPPU_PlaneLookup[0],
-							_SnesPPU_HFlipLookup[1], uPlane0, uPlane1,
-							uPlane2, uPlane3, &uTile0, &uTile1, &uOpaque);
-						uRowData = (Uint64)uTile0 | ((Uint64)uTile1 << 32);
-						SnesPPUChrCacheStore4(&_SnesPPU_ChrCache,
-							uRowAddr, uRowData, uOpaque);
-						if (pObj->bHFlip)
-							SnesPPUChrCacheFlipRow(&uRowData, &uOpaque);
-					}
-					uTile0 = (Uint32)uRowData;
-					uTile1 = (Uint32)(uRowData >> 32);
 				}
-#else
+				else
 				{
 					const SnesPPUTile4T *pTile4 =
 						(const SnesPPUTile4T *)(pVram + uRowAddr);
@@ -1430,33 +1451,55 @@ static Int32 _FetchOBJ(SnesRenderObjT *pObjBase, Uint8 *pObjList, Int32 nObjList
 					Uint32 uPlane1 = pTile4->uPlane01[0][1];
 					Uint32 uPlane2 = pTile4->uPlane23[0][0];
 					Uint32 uPlane3 = pTile4->uPlane23[0][1];
-					_DecodeOBJRow4(pLookup, pHFlip, uPlane0, uPlane1,
-						uPlane2, uPlane3, &uTile0, &uTile1, &uOpaque);
-				}
+#if SNDBG_LOG
+					uCacheMisses++;
 #endif
-				uTile0 |= uPalette;
-				uTile1 |= uPalette;
-
-				// store tile data
-				((Uint32 *)pObjLine->uData)[0] = uTile0;
-				((Uint32 *)pObjLine->uData)[1] = uTile1;
-				pObjLine->uData[SNPPU_BGPLANE_OPAQUE] = (Uint8)uOpaque;
-
-				// store objline
-				pObjLine->uPri  = pObj->uPri;
-				pObjLine->uPal  = pObj->uPal;
-				pObjLine->iPosX = ObjX;
-				pObjLine++;
-				nObjLine++;
-				if (nObjLine >= MaxObj8Line) goto FetchOBJDone;
+					_DecodeOBJRow4(&SNPPU_BG_PLANE_LOOKUP[0],
+						SNPPU_BG_HFLIP_LOOKUP[1], uPlane0, uPlane1,
+						uPlane2, uPlane3, &uTile0, &uTile1, &uOpaque);
+					uRowData = (Uint64)uTile0 | ((Uint64)uTile1 << 32);
+					SnesPPUChrCacheStore4(&_SnesPPU_ChrCache,
+						uRowAddr, uRowData, uOpaque);
+					if (pObj->bHFlip)
+						SnesPPUChrCacheFlipRow(&uRowData, &uOpaque);
+				}
+				uTile0 = (Uint32)uRowData;
+				uTile1 = (Uint32)(uRowData >> 32);
 			}
+#else
+			{
+				const SnesPPUTile4T *pTile4 =
+					(const SnesPPUTile4T *)(pVram + uRowAddr);
+				Uint32 uPlane0 = pTile4->uPlane01[0][0];
+				Uint32 uPlane1 = pTile4->uPlane01[0][1];
+				Uint32 uPlane2 = pTile4->uPlane23[0][0];
+				Uint32 uPlane3 = pTile4->uPlane23[0][1];
+				_DecodeOBJRow4(pLookup, pHFlip, uPlane0, uPlane1,
+					uPlane2, uPlane3, &uTile0, &uTile1, &uOpaque);
+			}
+#endif
+			uTile0 |= uPalette;
+			uTile1 |= uPalette;
+
+			// store tile data
+			((Uint32 *)pObjLine->uData)[0] = uTile0;
+			((Uint32 *)pObjLine->uData)[1] = uTile1;
+			pObjLine->uData[SNPPU_BGPLANE_OPAQUE] = (Uint8)uOpaque;
+
+			// store objline
+			pObjLine->uPri  = pObj->uPri;
+			pObjLine->uPal  = pObj->uPal;
+			pObjLine->iPosX = ObjX;
+			pObjLine++;
+			nObjLine++;
+			if (nObjLine >= MaxObj8Line) goto FetchOBJDone;
 
 			/* OBJ fetch always advances left-to-right. H-flip mirrors the
 			   source column, not the fetch position; this matters when the
 			   hardware stops at the 34-tile scanline limit. */
 			ObjX += 8;
 			uSize -= 8;
-			iTileX++;
+			iCol += iColStep;
 		}
 		}
 
@@ -1492,6 +1535,7 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 	SnesRenderObj8T ObjLine[SNPPU_MAXOBJCHR];
 	Int32 nObjLine;
 	const SnesPPURegsT *pRegs = m_pPPU->GetRegs();
+	const Uint8 uBGMode = pRegs->bgmode & 7;
 	Uint8 tm = pRegs->tm & _tm;
 	Uint8 tmw = pRegs->tmw & _tmw;
 	Uint32 cgadsub =  (pRegs->cgadsub & 0x3F);
@@ -1525,7 +1569,21 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 #endif
 
 	PROF_ENTER("DecodeBGInfo");
-	DecodeBGInfo(BGInfo);
+	if (uBGMode == 7)
+	{
+		/* _FetchMode7 le os registradores diretamente. Depois da busca, o
+		   compositor generico usa somente estes campos de BG1. */
+		BGInfo[0].uBitDepth = 8;
+		BGInfo[0].uScrollX = 0;
+		BGInfo[0].Priority = 7;
+		BGInfo[1].uBitDepth = 0;
+		BGInfo[2].uBitDepth = 0;
+		BGInfo[3].uBitDepth = 0;
+	}
+	else
+	{
+		DecodeBGInfo(BGInfo);
+	}
 	PROF_LEAVE("DecodeBGInfo");
 #if SNDBG_LOG
 	g_TmgCycBGInfo += ProfCtrGetCycle() - _tBGInfo;
@@ -1743,6 +1801,17 @@ void SnesPPURender::RenderLine8(Int32 iLine, SnesRender8pInfoT *pRenderInfo)
 #endif
 	}
 
+#if CODE_PLATFORM == CODE_PS2
+	/* O caminho direto do GS, escolhido logo depois por RenderLine(), usa
+	   apenas a tela principal. Evite montar uma subtela que sera descartada. */
+	if (cgadsub == 0 && (pRegs->cgwsel & 0xC0) == 0 &&
+	    m_pPPU->GetIntensity() == 15)
+	{
+		PROF_LEAVE("RenderBG");
+		return;
+	}
+#endif
+
 #if SNDBG_LOG
 	Uint32 _tBGSub = ProfCtrGetCycle();
 #endif
@@ -1813,128 +1882,6 @@ void RenderLine8Mode7(Int32 iLine,  SnesRender8pInfoT *pRenderInfo)
 
 
 
-static void _FetchMode7_Repeat(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
-{
-	Int32 x2,y2;
-	Uint32 uTileAddr;
-	Uint32 uChrAddr;
-	Uint8 uChrData;
-
-	while (nPixels >0)
-	{
-		// do matrix multiply
-		x2 = x >> 8;
-		y2 = y >> 8;
-
-		// increment x/y
-		x+=dx;
-		y+=dy;
-
-		// wrap
-		x2&=0x3FF;
-		y2&=0x3FF;
-
-		// get tile address
-		uTileAddr = ((y2>>3)<<7) | (x2>>3);
-		uTileAddr &= 0x3FFF;
-
-		// fetch chr address
-		uChrAddr = pVram[uTileAddr * 2 + 0];
-
-		// offset into pixel of tile
-		uChrAddr <<=6;
-		uChrAddr += (x2 & 7);
-		uChrAddr += (y2 & 7) << 3;
-
-		// fetch chr data
-		uChrData = pVram[uChrAddr * 2 + 1];
-
-		nPixels--;
-		pLine[0] = uChrData;
-		pLine++;
-	}
-}
-
-static void _FetchMode7_Clamp(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
-{
-	Int32 x2,y2;
-	Uint32 uTileAddr;
-	Uint32 uChrAddr;
-	Uint8 uChrData;
-
-	while (nPixels >0)
-	{
-		// do matrix multiply
-		x2 = x >> 8;
-		y2 = y >> 8;
-
-		// increment x/y
-		x+=dx;
-		y+=dy;
-
-		// get tile address
-		uTileAddr = ((y2>>3)<<7) | (x2>>3);
-		uTileAddr &= 0x3FFF;
-
-		// fetch chr address
-		uChrAddr = pVram[uTileAddr * 2 + 0];
-
-		if ((x2|y2) >> 10)	uChrAddr = 0;
-
-		// offset into pixel of tile
-		uChrAddr <<=6;
-		uChrAddr += (x2 & 7);
-		uChrAddr += (y2 & 7) << 3;
-
-		// fetch chr data
-		uChrData = pVram[uChrAddr * 2 + 1];
-
-		nPixels--;
-		pLine[0] = uChrData;
-		pLine++;
-	}
-}
-
-static void _FetchMode7_Black(Uint8 *pLine, Int32 nPixels, Uint8 *pVram, Int32 x, Int32 y, Int32 dx, Int32 dy)
-{
-	Int32 x2,y2;
-	Uint32 uTileAddr;
-	Uint32 uChrAddr;
-	Uint8 uChrData;
-
-	while (nPixels >0)
-	{
-		// do matrix multiply
-		x2 = x >> 8;
-		y2 = y >> 8;
-
-		// increment x/y
-		x+=dx;
-		y+=dy;
-
-		// get tile address
-		uTileAddr = ((y2>>3)<<7) | (x2>>3);
-		uTileAddr &= 0x3FFF;
-
-		// fetch chr address
-		uChrAddr = pVram[uTileAddr * 2 + 0];
-
-		// offset into pixel of tile
-		uChrAddr <<=6;
-		uChrAddr += (x2 & 7);
-		uChrAddr += (y2 & 7) << 3;
-
-		// fetch chr data
-		uChrData = pVram[uChrAddr * 2 + 1];
-
-		if ((x2|y2) >> 10)	uChrData = 0;
-
-		nPixels--;
-		pLine[0] = uChrData;
-		pLine++;
-	}
-}
-
 #if 0
 static void _FetchMode7Priority(Uint8 *pPriority, Uint8 *pLine, Int32 nPixels)
 {
@@ -1991,8 +1938,7 @@ static void _FetchMode7Priority(Uint8 *pPriority, Uint8 *pLine, Int32 nPixels)
 		uPriority|= (uPri64 >> ( 0x38 + 7)) << 7;
 
 		// remove priority bits
-		uData64 |= uMask64;
-		uData64 ^= uMask64;
+		uData64 &= ~uMask64;
 
 		// store priority
 		pPriority[0] = (Uint8)uPriority;
@@ -2100,67 +2046,32 @@ static void _FetchMode7Opaque(Uint8 *pMask, Uint8 *pLine, Int32 nPixels)
 static void _FetchMode7(Uint8 *pLine, SnesPPU *pPPU, Int32 iLine, SNMaskT *pPriority, SNMaskT *pOpaque)
 {
 	const SnesPPURegsT *pRegs = pPPU->GetRegs();
-	Int32 x1, y1,x,y;
-	Int32 m7a,m7b,m7c,m7d,m7x,m7y;
+	SnesPPUMode7LineT Line;
 	Uint8 *pVram;
 
 	pVram = (Uint8 *)pPPU->GetVramPtr(0);
-
-	// get x/y scroll position
-	x1 = pRegs->m7hofs.w;
-	y1 = pRegs->m7vofs.w;
-
-	// sign extend to 13-bit
-	x1<<= 32- 13; x1>>= 32- 13;
-	y1<<= 32- 13; y1>>= 32- 13;
-
-	// advance scrolly to current line
-	y1 += iLine;
-
-	// fetch matrix parameters
-	m7a = (Int16)pRegs->m7a.w;
-	m7b = (Int16)pRegs->m7b.w;
-	m7c = (Int16)pRegs->m7c.w;
-	m7d = (Int16)pRegs->m7d.w;
-	m7x = pRegs->m7x.w;
-	m7y = pRegs->m7y.w;
-
-	// sign extend to 13-bit
-	m7x<<= 32- 13; m7x>>= 32- 13;
-	m7y<<= 32- 13; m7y>>= 32- 13;
-
-	// do matrix multiply for left pixel of line
-	x = (x1 - m7x) * m7a + (y1 - m7y) * m7b + (m7x << 8);
-	y = (x1 - m7x) * m7c + (y1 - m7y) * m7d + (m7y << 8);
-
-
-	if (pRegs->m7sel & 0x1)
-	{
-		x +=  256 * m7a;  // translate to right of screen
-		y +=  256 * m7c;
-		m7a = -m7a;
-		m7c = -m7c;
-	}
-
-	if (pRegs->m7sel & 0x2)
-	{
-		x +=  262 * m7b;  // translate to bottom of screen
-		y +=  262 * m7d;
-		m7b = -m7b;
-		m7d = -m7d;
-	}
+	Line = SnesPPUMode7MakeLine(
+		pRegs->m7hofs.w, pRegs->m7vofs.w,
+		pRegs->m7x.w, pRegs->m7y.w,
+		(Int16)pRegs->m7a.w, (Int16)pRegs->m7b.w,
+		(Int16)pRegs->m7c.w, (Int16)pRegs->m7d.w,
+		pRegs->m7sel, iLine);
 
 	switch (pRegs->m7sel>>6)
 	{
 	case 0: // screen repetition if outside of screen area
-		_FetchMode7_Repeat(pLine, 256, pVram, x, y, m7a, m7c);
+	case 1: // mode 1 also wraps like mode 0
+		SnesPPUMode7FetchRepeat(pLine, 256, pVram,
+			Line.x, Line.y, Line.dx, Line.dy);
 		break;
 	case 3: // character 0x00 repetition if outside of screen area
-		_FetchMode7_Clamp(pLine, 256, pVram, x, y, m7a, m7c);
+		SnesPPUMode7FetchClamp(pLine, 256, pVram,
+			Line.x, Line.y, Line.dx, Line.dy);
 		break;
-	default:
 	case 2: // outside of the screen area is the back drop screen in single color
-		_FetchMode7_Black(pLine, 256, pVram, x, y, m7a, m7c);
+	default:
+		SnesPPUMode7FetchBlack(pLine, 256, pVram,
+			Line.x, Line.y, Line.dx, Line.dy);
 		break;
 	}
 

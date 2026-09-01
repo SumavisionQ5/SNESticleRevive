@@ -318,10 +318,23 @@ Bool MainLoopInit()
 
 	// set boot dir
 	strcpy(_MainLoop_BootDir, MainGetBootDir());
+
+	/* Keep the last mandatory embedded-module stack out of main()'s invisible
+	   OPL hand-off. Pad initialization below depends on this sio2man, so load
+	   sio2man/mcman/mcserv here after GS + the log screen are alive and before
+	   _MainLoopLoadModules(). If a VMC/BIOS-specific module start stalls, the
+	   real console now stops on this explicit marker instead of an inherited
+	   black/white loader background. */
+	BootMark("[IOP] memory card...");
+	{
+		int mcret = MemCardLoadEmbeddedIrx();
+		BOOTLOG("[boot] MemCardLoadEmbeddedIrx: done (ret=%d)", mcret);
+		(void)mcret;
+	}
     _MainLoopLoadModules(_MainLoop_IOPModulePaths);
 
-    /* Video settings live on the memory card, which only comes up inside
-       _MainLoopLoadModules.  Load them now and apply: the display offset
+    /* Video settings live on the memory card, whose stack came up immediately
+       before _MainLoopLoadModules. Load them now and apply: the display offset
        is live (no realloc); a non-default video mode needs a one-shot GS
        re-init + font re-upload, since the first GSK_Init already ran at
        480i before the card was available.  Default (480i) users take the
@@ -469,7 +482,7 @@ TextureUpload(&_OutTex, _fbTexture[0]->GetLinePtr(0));
 
 	_MainLoop_pStateScreen = new CMenuScreen();
 	_MainLoop_pStateScreen->SetMsgFunc(_MainLoopStateMenuEvent);
-	_MainLoop_pStateScreen->SetTitle("Save States");
+	_MainLoop_pStateScreen->SetTitle("\xe5\x8d\xb3\xe6\x97\xb6\xe5\xad\x98\xe6\xa1\xa3");	/* 即时存档 */
 	_MainLoop_pStateScreen->SetTop(20);
 	_MainLoop_pStateScreen->SetEntries(_MainLoopStateMenuEntries);
 	_MainLoopStateMenuRefresh();
@@ -479,7 +492,7 @@ TextureUpload(&_OutTex, _fbTexture[0]->GetLinePtr(0));
 	   target has been chosen yet. */
 	_MainLoop_pStateDeviceScreen = new CMenuScreen();
 	_MainLoop_pStateDeviceScreen->SetMsgFunc(_MainLoopStateDeviceMenuEvent);
-	_MainLoop_pStateDeviceScreen->SetTitle("Save State Location");
+	_MainLoop_pStateDeviceScreen->SetTitle("\xe9\x80\x89\xe6\x8b\xa9\xe5\xad\x98\xe6\xa1\xa3\xe4\xbd\x8d\xe7\xbd\xae");	/* 选择存档位置 */
 	_MainLoop_pStateDeviceScreen->SetTop(20);
 
 	_MainLoop_pMemCardFormatScreen = new CMenuScreen();

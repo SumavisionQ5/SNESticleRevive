@@ -188,14 +188,9 @@ void _MenuDraw()
     /* Status bar (green): compiler version on the left and app version
        right-aligned. Network details already live on the Host settings
        screen, so the redundant IP field no longer consumes this row. */
-    FontPrintf(8, vy, "GCC%d.%d", __GNUC__, __GNUC_MINOR__);
+    FontPrintf(8, vy, "GCC%d.%d v1.08", __GNUC__, __GNUC_MINOR__);
 
-#ifdef APP_VERSION
-    static const char *_AppVersionStr =
-        "SNESticle Revive PS2 v" APP_VERSION;
-#else
-    static const char *_AppVersionStr = "SNESticle Revive PS2 v1.0.4";
-#endif
+    static const char *_AppVersionStr = "SNESticle Revive PS2 anyi";
     FontPuts(256 - 16 - FontGetStrWidth(_AppVersionStr),
              vy, _AppVersionStr);
 

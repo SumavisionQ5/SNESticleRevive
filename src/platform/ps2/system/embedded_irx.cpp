@@ -51,6 +51,7 @@ extern "C" {
 #endif
 #include "mmceman_irx.h"
 #include "mx4sio_bd_irx.h"
+#include "usbhdfsd_irx.h"   /* ATA-Assault: ATA→BDM transport for internal HDD */
 
 /* Log visivel no splash de boot (real hardware) -- definido em audio_audsrv.c. */
 extern "C" void ScrPrintf(const char *pFormat, ...);
@@ -235,6 +236,16 @@ extern "C" int CdfsLoadEmbeddedIrx(void)
     return s_cdfs_loaded_result;
 }
 
+extern "C" int CdfsIsLoaded(void)
+{
+    return s_cdfs_loaded_result == 0;
+}
+
+extern "C" int CdfsGetLastError(void)
+{
+    return s_cdfs_loaded_result < 0 ? s_cdfs_loaded_result : 0;
+}
+
 /* Memory-card stack bring-up.
  *
  * Order matches ps2_drivers::init_memcard_driver(true) and every other
@@ -330,6 +341,31 @@ static int Dev9LoadEmbeddedIrxOnce(void)
     return s_dev9_loaded_result;
 }
 
+/* ps2atad e' compartilhado pelas duas pilhas ATA (APA hdd0: e o transport
+   BDM do ATA-Assault).  O modulo importa dev9 e inicializa o controlador
+   ATA; carrega-lo duas vezes na mesma sessao re-inicializaria o barramento
+   com um driver residente do outro lado, entao usamos um guard unico. */
+static int s_atad_loaded_result = 1;    /* 1 = not yet attempted */
+
+static int AtadLoadEmbeddedIrxOnce(void)
+{
+    int ret;
+
+    if (s_atad_loaded_result != 1)
+        return s_atad_loaded_result;
+
+    ret = EmbeddedIrxLoad(ps2atad_irx, sizeof(ps2atad_irx), 0, NULL);
+    printf("Atad: %d\n", ret);
+    if (ret < 0)
+    {
+        s_atad_loaded_result = ret;
+        return s_atad_loaded_result;
+    }
+
+    s_atad_loaded_result = 0;
+    return s_atad_loaded_result;
+}
+
 extern "C" int UsbBdmLoadEmbeddedIrx(void)
 {
     int ret;
@@ -398,6 +434,16 @@ extern "C" int UsbBdmLoadEmbeddedIrx(void)
     return s_usb_bdm_loaded_result;
 }
 
+extern "C" int UsbBdmIsLoaded(void)
+{
+    return s_usb_bdm_loaded_result == 0;
+}
+
+extern "C" int UsbBdmGetLastError(void)
+{
+    return s_usb_bdm_loaded_result < 0 ? s_usb_bdm_loaded_result : 0;
+}
+
 /* HD INTERNO (APA) -- carga PREGUICOSA e opcional.
  *
  * Por que separado do UsbBdm: a init do ps2dev9/ps2hdd e' SINCRONA e,
@@ -410,6 +456,14 @@ extern "C" int UsbBdmLoadEmbeddedIrx(void)
 static int s_hdd_enabled = 0;   /* toggle (persistido no video.cfg) */
 static int s_hdd_loaded  = 0;   /* modulos ja carregados nesta sessao */
 static char s_hdd_mounted[128] = { 0 };
+
+/* ATA BDM ASSAULT (HD interno FAT/exFAT via BDM massN:).
+   Toggle padrao OFF (igual APA: evita wait DEV9 sincrono em consoles sem HD).
+   s_atabd_loaded: 0 = nao carregado, 1 = carregado com sucesso, <0 = falhou.
+   MUTUAMENTE EXCLUSIVO com o modo APA acima: ambos sao donos do ATA. */
+static int s_atabd_enabled    = 0;
+static int s_atabd_loaded     = 0;   /* 0=no, 1=yes, <0=last error cached  */
+static int s_atabd_last_error = 0;
 
 extern "C" int HddSupportIsEnabled(void)
 {
@@ -428,6 +482,16 @@ extern "C" int HddLoadEmbeddedIrx(void)
     if (!s_hdd_enabled) return -1;   /* desligado: nem tenta */
     if (s_hdd_loaded)   return 0;    /* ja carregado: no-op */
 
+    /* MUTUA EXCLUSAO: ATA BDM Assault tambem inicializa o hardware ATA
+       via modulo usbhdfsd.irx e nao divide o barramento.  Se ele ja
+       subiu, recusa carregar a pilha APA (usuario precisa reiniciar
+       e escolher um dos dois modos). */
+    if (s_atabd_loaded == 1)
+    {
+        printf("HddLoad: ATA BDM Assault is resident; APA skipped (needs reboot)\n");
+        return -10;
+    }
+
     /* dev9 -> ps2atad -> ps2hdd (expoe hdd0: no formato APA) -> ps2fs (PFS,
        para montar/ler dentro das particoes via pfs0:).  dev9 pode ja' estar
        carregado (stack de rede); o erro de duplicado e' ignorado.
@@ -443,7 +507,7 @@ extern "C" int HddLoadEmbeddedIrx(void)
     printf("HddLoad: dev9 = %d\n", ret);
     if (ret < 0) return -1;
 
-    ret = EmbeddedIrxLoad(ps2atad_irx, sizeof(ps2atad_irx), 0, NULL);
+    ret = AtadLoadEmbeddedIrxOnce();
     printf("HddLoad: atad = %d\n", ret);
     if (ret < 0) return -2;
 
@@ -510,6 +574,99 @@ extern "C" int HddMapPath(const char *uiPath, char *out, int outsz)
     if (out && outsz)
         snprintf(out, outsz, "pfs0:%s", (*rest) ? rest : "/");
     return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* ATA BDM Assault: internal HDD as massN: with FAT/exFAT/MBR/GPT     */
+/* ------------------------------------------------------------------ */
+
+extern "C" int AtaBdmAssaultIsEnabled(void)
+{
+    return s_atabd_enabled;
+}
+
+extern "C" void AtaBdmAssaultSetEnabled(int enabled)
+{
+    s_atabd_enabled = enabled ? 1 : 0;
+}
+
+extern "C" int AtaBdmAssaultIsLoaded(void)
+{
+    return s_atabd_loaded == 1;
+}
+
+extern "C" int AtaBdmAssaultGetLastError(void)
+{
+    return s_atabd_last_error;
+}
+
+/* Carrega (preguicosamente) o transport ATA do ATA-Assault para ligar o(s)
+ * HD(s) interno(s) ao BDM ja' rodando (bdm + bdmfs_fatfs).  Nao inicia a
+ * BDM em si; o chamador deve ter trazido a BDM antes (USB ou MX4SIO).
+ * Retorna 0 em sucesso; <0 em erro.  Idempotente. */
+extern "C" int AtaBdmAssaultLoadEmbeddedIrx(void)
+{
+    int ret;
+
+    if (!s_atabd_enabled)
+    {
+        s_atabd_last_error = -1;
+        return -1;
+    }
+    if (s_atabd_loaded == 1)
+        return 0;
+
+    /* Mutua exclusao: a pilha APA (hdd0:) do ps2atad + ps2hdd tambem e'
+       dona do hardware ATA.  Se ela ja foi carregada nesta sessao,
+       recusa: usuario tem que reiniciar e escolher um unico modo. */
+    if (s_hdd_loaded == 1)
+    {
+        printf("AtaBdm: APA ps2atad is resident; ATA-Assault skipped (reboot)\n");
+        s_atabd_last_error = EMBEDDED_IRX_ERROR_RESTART_REQUIRED;
+        return s_atabd_last_error;
+    }
+
+    /* Observacao: a BDM ja' deve estar rodando (via UsbBdmLoadEmbeddedIrx
+       ou MX4SIO, ambos chamados antes no browser).  Nao subimos a BDM
+       aqui: o transport ATA apenas se registra no BDM core existente.
+       Se por acaso a BDM ainda nao subiu (caso de erro do chamador),
+       EmbeddedIrxLoad(usbhdfsd.irx) abaixo vai reportar um erro normal
+       (nao ha' como registrar um block-device em um core inexistente). */
+
+    /* usbhdfsd.irx EMBUTE o driver dev9 E o driver atad completos: a tabela
+       de EXPORT do binario contem "dev9" e "atad", e os unicos imports de
+       terceiros sao os modulos do nucleo (loadcore/thbase/.../thsemap) mais
+       "bdm".  Carregar ps2dev9 ou ps2atad antes faz a init interna falhar
+       ("USBHDFSD: DEV9 init failed") porque o hardware ATA ja' foi
+       reivindicado -- era exatamente o bug do erro -30001 (o modulo inicia,
+       _start roda e recusa ficar residente).
+
+       Unico conflito restante: se a pilha de rede (SMB) ja' subiu o
+       ps2dev9 nesta sessao, o dev9 embutido nao consegue o hardware.
+       Detectamos o caso e pedimos reboot em vez de falhar em silencio. */
+    if (s_dev9_loaded_result == 0)
+    {
+        printf("AtaBdm: ps2dev9 resident (network); ATA-Assault needs reboot\n");
+        s_atabd_last_error = EMBEDDED_IRX_ERROR_RESTART_REQUIRED;
+        return s_atabd_last_error;
+    }
+
+    /* usbhdfsd.irx: modulo do ATA-Assault que inicializa o controlador
+       ATA interno e registra cada disco encontrado como um block-device
+       na BDM (mass0, mass1, ...) -- igual ao USB mass storage, mas no
+       barramento IDE.  FatFs monta as particoes automaticamente. */
+    ret = EmbeddedIrxLoad(usbhdfsd_irx, sizeof(usbhdfsd_irx), 0, NULL);
+    printf("AtaBdm: usbhdfsd = %d\n", ret);
+    if (ret < 0)
+    {
+        s_atabd_last_error = ret;
+        s_atabd_loaded     = ret;
+        return ret;
+    }
+
+    s_atabd_loaded     = 1;
+    s_atabd_last_error = 0;
+    return 0;
 }
 
 /* MMCE and MX4SIO both hook the active sio2man transport.  wLaunchELF builds
@@ -658,11 +815,12 @@ extern "C" int MmceNeedsRestart(void)
 /* ------------------------------------------------------------------------
  * Toggles de dispositivos SEM modulo proprio de carga preguicosa:
  *
- *  - Mass (USB): a stack USB (usbd_mini/bdm/bdmfs_fatfs/usbmass_bd) SEMPRE sobe
- *    no boot -- e' o armazenamento principal e seguro, e gatear isso no
- *    boot mexeria no caminho critico que causava a tela preta.  Este flag
- *    so' controla a LISTAGEM de mass0:/mass1: no browser e a carga do
- *    mx4sio (abaixo).  Padrao LIGADO.
+ *  - Mass (USB): a stack USB (usbd_mini/bdm/bdmfs_fatfs/usbmass_bd) sobe
+ *    SOB DEMANDA quando o usuario abre massN:.  Tirar SifExecModuleBuffer do
+ *    boot invisivel impede que uma espera especifica de hardware deixe o ELF
+ *    preso na tela preta/branca herdada do OPL.  Este flag controla a
+ *    LISTAGEM de mass0:/mass1: no browser e a carga do mx4sio (abaixo).
+ *    Padrao LIGADO.
  *  - SMB (smb:): compartilhamento de rede para ROMs. O toggle controla a
  *    listagem; a rede, o smbman e a autenticacao so' sobem quando o usuario
  *    abre smb:. Padrao DESLIGADO.

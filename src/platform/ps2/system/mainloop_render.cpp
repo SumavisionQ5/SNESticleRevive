@@ -14,6 +14,7 @@
 #include "mainloop_shared.h"
 #include "mainloop_ui.h"
 #include "mainloop_bgm.h"
+#include "mainloop_safe_frameskip.h"
 
 #include "types.h"
 #include "console.h"
@@ -51,6 +52,57 @@ extern "C" {
 
 
 static Uint32 _uVblankCycle;
+
+static MainLoopSafeFrameskipScheduler _SafeFrameskip;
+static Bool _bSafeFrameskipEnabled = FALSE;
+
+Bool MainLoopSafeFrameskipIsEnabled()
+{
+#if SNESTICLE_SAFE_FRAMESKIP
+	return _bSafeFrameskipEnabled;
+#else
+	return FALSE;
+#endif
+}
+
+void MainLoopSafeFrameskipSetEnabled(Bool bEnabled)
+{
+#if SNESTICLE_SAFE_FRAMESKIP
+	Bool bNewValue = bEnabled ? TRUE : FALSE;
+	if (_bSafeFrameskipEnabled != bNewValue)
+	{
+		_bSafeFrameskipEnabled = bNewValue;
+		_SafeFrameskip.Reset();
+	}
+#else
+	(void)bEnabled;
+	_bSafeFrameskipEnabled = FALSE;
+#endif
+}
+
+Uint32 MainLoopSafeFrameskipTake(Bool bAllowed)
+{
+#if SNESTICLE_SAFE_FRAMESKIP
+	if (_bSafeFrameskipEnabled && bAllowed)
+		return _SafeFrameskip.TakeCatchupFrames();
+#else
+	(void)bAllowed;
+#endif
+	_SafeFrameskip.CancelRecovery();
+	return 0;
+}
+
+void MainLoopSafeFrameskipAfterFlip()
+{
+#if SNESTICLE_SAFE_FRAMESKIP
+	if (!_bSafeFrameskipEnabled)
+		return;
+
+	Bool bSnesGameplay = (!_bMenu && _pSystem == _pSnes &&
+	                      !_MainLoop_BlackScreen) ? TRUE : FALSE;
+	_SafeFrameskip.AfterFlip(ProfCtrGetCycle(), bSnesGameplay);
+#endif
+}
 
 void MainLoopRender()
 {
@@ -288,6 +340,7 @@ PolyRect(0.0f, 7.0f, 256.0f, 240.0f);
     if ( (_iFrame&15)==0)   _uVblankCycle = ProfCtrGetCycle();
     GSK_SyncFlip();
     if ( (_iFrame&15)==0)   _uVblankCycle = ProfCtrGetCycle() - _uVblankCycle;
+	MainLoopSafeFrameskipAfterFlip();
     PROF_LEAVE("WaitVBlank");
 
     /* whichdrawbuf is now decorative - gsKit owns the active

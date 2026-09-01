@@ -82,6 +82,12 @@ SNES_OBJ_CACHE ?= 1
 # continua disponivel somente para comparacao A/B.
 SNES_BG_CACHE ?= 0
 
+# Safe host recovery: after a missed VBlank, execute the missing emulated
+# frame(s) without redrawing them before producing the next visible frame.
+# Audio/input/CPU/HDMA remain at full rate while presentation catches up.
+SNES_SAFE_FRAMESKIP ?= 1
+SNES_MAX_CATCHUP_FRAMES ?= 3
+
 # Conservative flags to bridge the GCC 3.2 (2003) -> GCC 15.1 (2025)
 # gap in default optimization behavior. The original iaddis source was
 # written assuming the older compiler's much more conservative defaults,
@@ -107,17 +113,27 @@ CONSERVATIVE_FLAGS := \
 	-fwrapv \
 	-fsigned-char
 
-CFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) \
-	-D_EE -DPS2 -DLSB_FIRST -DALIGN_DWORD -DCODE_PLATFORM=3 \
-	-DSNDBG_LOG=$(SNES_DIAG_ENABLED) -DSNDBG_DEEP=$(SNES_DIAG_DEEP) \
-	-DSNPPU_OBJ_CACHE=$(SNES_OBJ_CACHE) \
-	-DSNPPU_BG_CACHE=$(SNES_BG_CACHE)
+# Force UTF-8 for source input and string constants.  All Chinese UI text
+# lives in hex-escaped UTF-8 literals (\xe5\xa4\x8d...), so the escapes are
+# raw bytes either way; the flags guarantee iconv never re-interprets them
+# and make any future raw UTF-8 literal/comment unambiguous.
+CHARSET_FLAGS := -finput-charset=UTF-8 -fexec-charset=UTF-8
 
-CXXFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) -Wno-narrowing -Wno-overflow -fno-exceptions -fno-rtti -fpermissive \
+CFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) $(CHARSET_FLAGS) \
 	-D_EE -DPS2 -DLSB_FIRST -DALIGN_DWORD -DCODE_PLATFORM=3 \
 	-DSNDBG_LOG=$(SNES_DIAG_ENABLED) -DSNDBG_DEEP=$(SNES_DIAG_DEEP) \
 	-DSNPPU_OBJ_CACHE=$(SNES_OBJ_CACHE) \
-	-DSNPPU_BG_CACHE=$(SNES_BG_CACHE)
+	-DSNPPU_BG_CACHE=$(SNES_BG_CACHE) \
+	-DSNESTICLE_SAFE_FRAMESKIP=$(SNES_SAFE_FRAMESKIP) \
+	-DSNESTICLE_MAX_CATCHUP_FRAMES=$(SNES_MAX_CATCHUP_FRAMES)
+
+CXXFLAGS := -G0 -O2 -Wall $(CONSERVATIVE_FLAGS) -Wno-narrowing -Wno-overflow -fno-exceptions -fno-rtti -fpermissive $(CHARSET_FLAGS) \
+	-D_EE -DPS2 -DLSB_FIRST -DALIGN_DWORD -DCODE_PLATFORM=3 \
+	-DSNDBG_LOG=$(SNES_DIAG_ENABLED) -DSNDBG_DEEP=$(SNES_DIAG_DEEP) \
+	-DSNPPU_OBJ_CACHE=$(SNES_OBJ_CACHE) \
+	-DSNPPU_BG_CACHE=$(SNES_BG_CACHE) \
+	-DSNESTICLE_SAFE_FRAMESKIP=$(SNES_SAFE_FRAMESKIP) \
+	-DSNESTICLE_MAX_CATCHUP_FRAMES=$(SNES_MAX_CATCHUP_FRAMES)
 
 # The official libxmp-lite embedded/core configuration keeps the MOD/XM effect
 # and loop engines while omitting desktop-only depackers and format extras,
@@ -130,7 +146,7 @@ CXXFLAGS += -DLIBXMP_CORE_PLAYER
 # sem numero ou APP_VERSION=x.y.z para testar uma versao futura.
 # __DATE__/__TIME__ pegariam UTC (3h adiantado no Brasil); por isso a
 # data/hora vem do Makefile com TZ fixo de Brasilia.
-APP_VERSION ?= 1.0.4
+APP_VERSION ?= 1.0.7
 ifeq ($(strip $(APP_VERSION)),)
 VER_SUFFIX      :=
 APP_VERSION_DEF :=
@@ -331,6 +347,7 @@ SRCS := \
 	src/common/base/file.cpp \
 	src/common/base/font_ui.cpp \
 	src/common/base/font.cpp \
+	src/common/base/font_cjk_data.cpp \
 	src/platform/ps2/gs/gpfifo.c \
 	src/platform/ps2/gs/gpprim.c \
 	src/platform/ps2/gs/gs.c \
@@ -542,7 +559,7 @@ SDK_EXTRA_IRX := ioptrap.irx poweroff.irx
 # The legacy iaddis CDVD.IRX is also no longer needed. The in-tree
 # cdfs_stream.irx registers cdfs: and streams directories instead of using
 # PS2SDK cdfs.irx's fixed 256-entry table.
-EMBED_IRX_NAMES := audsrv freesd sio2man mcman mcserv padman mtapman ps2dev9 netman smap ps2ip smbman cdfs_stream usbd bdm bdmfs_fatfs usbmass_bd ps2atad ps2hdd mmceman mx4sio_bd
+EMBED_IRX_NAMES := audsrv freesd sio2man mcman mcserv padman mtapman ps2dev9 netman smap ps2ip smbman cdfs_stream usbd bdm bdmfs_fatfs usbmass_bd ps2atad ps2hdd mmceman mx4sio_bd usbhdfsd
 
 # Pin the complete SIO2 storage/input group to one verified PS2SDK revision.
 # This prevents a future SDK update from mixing an incompatible sio2man with
@@ -588,8 +605,15 @@ USBD_IRX_PATH        ?= $(CURDIR)/irx/usbd_mini.irx
 BDM_IRX_PATH         ?= $(CURDIR)/irx/bdm.irx
 BDMFS_FATFS_IRX_PATH ?= $(CURDIR)/irx/bdmfs_fatfs.irx
 USBMASS_BD_IRX_PATH  ?= $(CURDIR)/irx/usbmass_bd.irx
-# ATA block device para BDM: expoe o HD INTERNO (FAT/exFAT) como um massN:,
-# igual ao OPL moderno.  Usa o ps2dev9.irx (ja' embutido) como barramento.
+# ATA-Assault (saildot4k/ATA-Assault): ATA block-device TRANSPORT for the
+# BDM core already running above.  Exposes the internal PATA HDD as a
+# massN: device, supporting FAT16/FAT32/exFAT with MBR or GPT partition
+# tables (mirrors the modern OPL ATA-BDM layout).  The matching ATA-Assault
+# bundled BDM+BDMFS usbd.irx is NOT used; we keep it in irx/ only for
+# reference.  ATA-Assault and the legacy APA ps2atad+ps2hdd stack own the
+# same ATA hardware, so at runtime the two HDD modes are mutually exclusive
+# and the UI enforces that when toggling either option.
+USBHDFSD_IRX_PATH    ?= $(CURDIR)/irx/usbhdfsd.irx
 # HD interno formato APA (igual HDD-OSD/OPL): ps2atad (ATA) + ps2hdd
 # (expoe hdd0:), sobre o ps2dev9.irx ja' embutido.
 PS2ATAD_IRX_PATH     ?= $(PS2SDK)/iop/irx/ps2atad.irx
@@ -616,6 +640,7 @@ check-env: ensure-ps2dev
 	@test -f "$(BDM_IRX_PATH)" || (echo "ERROR: required BDM IRX not found: $(BDM_IRX_PATH)"; exit 1)
 	@test -f "$(BDMFS_FATFS_IRX_PATH)" || (echo "ERROR: required FAT/exFAT IRX not found: $(BDMFS_FATFS_IRX_PATH)"; exit 1)
 	@test -f "$(USBMASS_BD_IRX_PATH)" || (echo "ERROR: required USB mass IRX not found: $(USBMASS_BD_IRX_PATH)"; exit 1)
+	@test -f "$(USBHDFSD_IRX_PATH)" || (echo "ERROR: required ATA-Assault ATA→BDM transport IRX not found: $(USBHDFSD_IRX_PATH)"; exit 1)
 
 $(OBJ_DIR):
 	@mkdir -p "$(OBJ_DIR)"
@@ -631,7 +656,9 @@ FORCE_COMPILE_MODE:
 
 $(BUILD_CONFIG_FILE): FORCE_COMPILE_MODE | $(OBJ_DIR)
 	@mkdir -p "$(BUILD_META_DIR)"; \
-	mode='SNES_DIAGNOSTICS=$(SNES_DIAGNOSTICS) SNES_OBJ_CACHE=$(SNES_OBJ_CACHE) SNES_BG_CACHE=$(SNES_BG_CACHE) PROFILE=$(PROFILE) DSP4_CAPTURE=$(DSP4_CAPTURE) DSP4_STUB=$(DSP4_STUB)'; \
+	mode='SNES_DIAGNOSTICS=$(SNES_DIAGNOSTICS) SNES_OBJ_CACHE=$(SNES_OBJ_CACHE) SNES_BG_CACHE=$(SNES_BG_CACHE) SNES_SAFE_FRAMESKIP=$(SNES_SAFE_FRAMESKIP) SNES_MAX_CATCHUP_FRAMES=$(SNES_MAX_CATCHUP_FRAMES) PROFILE=$(PROFILE) DSP4_CAPTURE=$(DSP4_CAPTURE) DSP4_STUB=$(DSP4_STUB)'; \
+	mode="$$mode CXX=$(CXXFLAGS)"; \
+	mode="$$mode CC=$(CFLAGS)"; \
 	if [ ! -f "$@" ] || [ "$$(cat "$@")" != "$$mode" ]; then \
 		printf '%s\n' "$$mode" > "$@"; \
 	fi
@@ -690,6 +717,8 @@ $(EMBED_DIR)/mmceman_irx.h: $(MMCEMAN_IRX_PATH) | $(EMBED_DIR)
 	$(call RUN_BIN2C,$<,$@,mmceman_irx)
 $(EMBED_DIR)/mx4sio_bd_irx.h: $(MX4SIO_BD_IRX_PATH) | $(EMBED_DIR)
 	$(call RUN_BIN2C,$<,$@,mx4sio_bd_irx)
+$(EMBED_DIR)/usbhdfsd_irx.h: $(USBHDFSD_IRX_PATH) | $(EMBED_DIR)
+	$(call RUN_BIN2C,$<,$@,usbhdfsd_irx)
 
 # embedded_irx.cpp #includes the generated headers, so make sure they
 # exist before that file is compiled.
@@ -1335,6 +1364,8 @@ help:
 	printf "  SNES_DIAGNOSTICS=2           Deep OBJ/DMA/GSU capture (measurable overhead)\n"; \
 	printf "  SNES_OBJ_CACHE=0             Disable shared CHR cache for OBJ A/B only\n"; \
 	printf "  SNES_BG_CACHE=1              Enable experimental BG CHR cache for A/B only\n"; \
+	printf "  SNES_SAFE_FRAMESKIP=0        Disable missed-VBlank video recovery for A/B\n"; \
+	printf "  SNES_MAX_CATCHUP_FRAMES=3    Maximum hidden catch-up frames per presentation\n"; \
 	printf "  OUT=/path                    Copy final ELF to this folder\n"; \
 	printf "  out=/path                    Same as OUT=/path\n"; \
 	printf "  ROMS=/path                   ROM folder for ISO build\n"; \

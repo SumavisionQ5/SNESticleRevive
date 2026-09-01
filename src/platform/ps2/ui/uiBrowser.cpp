@@ -31,13 +31,13 @@ extern "C" {
 #include "mcsave_ee.h"
 };
 
-#include "embedded_irx.h"   /* HddSupportIsEnabled / HddLoadEmbeddedIrx */
+#include "embedded_irx.h"   /* lazy storage stacks (USB/CDFS/HDD/MMCE) */
 
 static const char *_MenuEntries[]=
 {
-	"Copy File",
-	"Paste File",
-	"Delete file",
+	"\xe5\xa4\x8d\xe5\x88\xb6\xe6\x96\x87\xe4\xbb\xb6",  /* 复制文件 */
+	"\xe7\xb2\x98\xe8\xb4\xb4\xe6\x96\x87\xe4\xbb\xb6",  /* 粘贴文件 */
+	"\xe5\x88\xa0\xe9\x99\xa4\xe6\x96\x87\xe4\xbb\xb6",  /* 删除文件 */
 	NULL
 };
 
@@ -78,6 +78,18 @@ static Bool BrowserIsSramDirectoryName(const Char *pName)
 static Bool BrowserIsSmbPath(const Char *pPath)
 {
 	return pPath && strncasecmp(pPath, "smb:", 4) == 0;
+}
+
+static Bool BrowserIsMassPath(const Char *pPath)
+{
+	return pPath && strncasecmp(pPath, "mass", 4) == 0;
+}
+
+static Bool BrowserIsDiscPath(const Char *pPath)
+{
+	return pPath &&
+	       (strncasecmp(pPath, "cdfs:", 5) == 0 ||
+	        strncasecmp(pPath, "cdrom", 5) == 0);
 }
 
 /* Resolve the rare DT_UNKNOWN equivalent without slowing down normal ROM
@@ -140,9 +152,74 @@ static int BrowserOpenDirectory(const Char *pPath)
 	int dfd;
 	int attempt;
 	Bool bSmb;
+	Bool bMass;
+	Bool bDisc;
 
 	if (!pPath)
 		return -1;
+
+	/* Optional storage must never run in main() before the GS exists.  Start
+	   it only for the drive the user selected, with a visible marker.  If an
+	   old Fat/Slim-specific module wait ever stalls, it can no longer produce
+	   an unexplained OPL black/white boot screen. */
+	bMass = BrowserIsMassPath(pPath);
+	if (bMass && !UsbBdmIsLoaded() && !Mx4sioIsLoaded())
+	{
+		MainLoopModalPrintf(1, "USB: Starting driver...");
+		if (UsbBdmLoadEmbeddedIrx() < 0)
+		{
+			MainLoopModalPrintf(180, "USB: Driver failed (%d)",
+			                    UsbBdmGetLastError());
+			return -1;
+		}
+	}
+
+	/* ATA BDM ASSAULT: after BDM core is available (either via USB above or
+	   MX4SIO loaded earlier in the session), and only when the explicit
+	   toggle is on, start the ATA→BDM transport so the internal PATA HDD
+	   formatted with FAT16/FAT32/exFAT + MBR/GPT is enumerated as an
+	   additional massN: unit.  Internal APA HDD is handled separately via
+	   the dedicated hdd0:/ lazy-load path and is mutually exclusive at
+	   runtime.  If DEV9/ATA hangs (no drive, or expansion-bay missing),
+	   the failure is reported instead of blocking the browser permanently. */
+	if (bMass && AtaBdmAssaultIsEnabled() && !AtaBdmAssaultIsLoaded() &&
+	    (UsbBdmIsLoaded() || Mx4sioIsLoaded()))
+	{
+		int ataErr;
+		MainLoopModalPrintf(1, "ATA: Starting HDD driver...");
+		ataErr = AtaBdmAssaultLoadEmbeddedIrx();
+		if (ataErr < 0 && ataErr != EMBEDDED_IRX_ERROR_RESTART_REQUIRED)
+		{
+			MainLoopModalPrintf(180, "ATA: Driver failed (%d)",
+			                    AtaBdmAssaultGetLastError());
+			/* Driver failure here is non-fatal for browsing: USB mass,
+			   MX4SIO mass and every other device are still usable.  Only
+			   the ATA-backed massN: slot stays empty.  So return normally
+			   after showing the error banner -- the dopen() below simply
+			   returns no entries for that unit and the user sees an
+			   empty folder. */
+		}
+		else if (ataErr == EMBEDDED_IRX_ERROR_RESTART_REQUIRED)
+		{
+			/* Causes: APA hdd0: stack resident, or ps2dev9 resident (SMB/
+			   network used this session) -- both own hardware that the
+			   ATA-Assault bundled drivers cannot share. */
+			MainLoopModalPrintf(180,
+				"ATA: HDD busy (APA/dev9); reboot to switch");
+		}
+	}
+
+	bDisc = BrowserIsDiscPath(pPath);
+	if (bDisc && !CdfsIsLoaded())
+	{
+		MainLoopModalPrintf(1, "CD/DVD: Starting driver...");
+		if (CdfsLoadEmbeddedIrx() < 0)
+		{
+			MainLoopModalPrintf(180, "CD/DVD: Driver failed (%d)",
+			                    CdfsGetLastError());
+			return -1;
+		}
+	}
 
 	/* Network, DHCP, authentication and smbman are all lazy. Nothing touches
 	   DEV9 during boot; the explicit selection of smb: is the trigger. */
@@ -157,7 +234,7 @@ static int BrowserOpenDirectory(const Char *pPath)
 		SmbReportBrowseError(dfd);
 	else if (bSmb)
 		SmbReportBrowseSuccess();
-	if (dfd >= 0 || strncasecmp(pPath, "mass", 4) != 0)
+	if (dfd >= 0 || !bMass)
 		return dfd;
 
 	for (attempt = 0; attempt < BROWSER_MASS_OPEN_RETRIES; ++attempt)
@@ -279,6 +356,21 @@ static Int32 _BrowserSpaceWidth(void)
 	return s_w;
 }
 
+/* Byte length of the UTF-8 sequence starting at p (1 for ASCII and for
+   stray continuation bytes, which the font renderer shows as tofu).
+   Truncation/scroll helpers use this so they only ever cut between
+   characters, never inside a multi-byte name. */
+static size_t _BrowserUtf8Len(const Char *p)
+{
+	unsigned char c = (unsigned char)p[0];
+
+	if (c < 0x80)          return 1;
+	if ((c & 0xE0) == 0xC0) return 2;
+	if ((c & 0xF0) == 0xE0) return 3;
+	if ((c & 0xF8) == 0xF0) return 4;
+	return 1;
+}
+
 /* Build a trimmed copy of src into out, sized so it fits in max_px
    pixels (including the trailing "..." if truncation was needed).
    When the source already fits, it is copied verbatim. Drop-in
@@ -310,38 +402,42 @@ static void BrowserCopyEllipsis(Char *out, size_t out_size, const Char *src, Int
 		if (dotsW > max_px)
 		{
 			size_t i = 0;
-			while (i + 1 < out_size && src[i])
+			while (src[i] && i + 1 < out_size)
 			{
-				out[i] = src[i];
-				out[i + 1] = '\0';
+				size_t cl = _BrowserUtf8Len(src + i);
+				if (i + cl + 1 > out_size)
+					break;
+				memcpy(out + i, src + i, cl);
+				out[i + cl] = '\0';
 				if (FontGetStrWidth(out) > max_px)
 				{
-					if (i > 0)
-						out[i] = '\0';
+					out[i] = '\0';
 					break;
 				}
-				i++;
+				i += cl;
 			}
 			return;
 		}
 
 		/* Find the longest prefix of src that fits in (max_px - dotsW)
-		   pixels, then append "...". O(n) FontGetStrWidth probes since
-		   each char is appended once and we keep the rolling width. */
+		   pixels, then append "...". Probes advance by whole UTF-8
+		   codepoints so a multi-byte name is never cut mid-sequence. */
 		{
 			size_t i = 0;
 			out[0] = '\0';
 			while (src[i] && i + 4 < out_size)
 			{
-				out[i] = src[i];
-				out[i + 1] = '\0';
+				size_t cl = _BrowserUtf8Len(src + i);
+				if (i + cl + 1 > out_size)
+					break;
+				memcpy(out + i, src + i, cl);
+				out[i + cl] = '\0';
 				if (FontGetStrWidth(out) > max_px - dotsW)
 				{
-					if (i > 0)
-						out[i] = '\0';
+					out[i] = '\0';
 					break;
 				}
-				i++;
+				i += cl;
 			}
 			{
 				size_t n = strlen(out);
@@ -395,39 +491,47 @@ static void BrowserCopyMarquee(Char *out, size_t out_size, const Char *src,
 		if (pxOffset >= maxOffset)
 		{
 			/* End: longest suffix that fits, so the final chars (".nes")
-			   are never clipped. */
+			   are never clipped. Advance by whole codepoints. */
 			while (src[startChar] && FontGetStrWidth(src + startChar) > max_px)
-				startChar++;
+				startChar += _BrowserUtf8Len(src + startChar);
 		}
 		else
 		{
 			/* Mid-scroll: first char whose cumulative width crosses
-			   pxOffset (char-boundary start, x stays >= vx). */
+			   pxOffset (codepoint-boundary start, x stays >= vx). */
 			Int32 cumW = 0;
-			Char  tmp[2] = {0, 0};
+			Char  tmp[8];
 			while (src[startChar])
 			{
-				tmp[0] = src[startChar];
+				size_t cl = _BrowserUtf8Len(src + startChar);
+				if (cl >= sizeof(tmp)) cl = sizeof(tmp) - 1;
+				memcpy(tmp, src + startChar, cl);
+				tmp[cl] = '\0';
 				Int32 cw = FontGetStrWidth(tmp);
 				if (cumW + cw > pxOffset)
 					break;
 				cumW += cw;
-				startChar++;
+				startChar += cl;
 			}
 		}
 
 		out[0] = '\0';
-		for (idx = startChar; src[idx] && i + 1 < out_size; idx++)
+		idx = startChar;
+		while (src[idx] && i + 1 < out_size)
 		{
-			out[i] = src[idx];
-			out[i + 1] = '\0';
+			size_t cl = _BrowserUtf8Len(src + idx);
+			if (i + cl + 1 > out_size)
+				break;
+			memcpy(out + i, src + idx, cl);
+			i += cl;
+			out[i] = '\0';
 			if (FontGetStrWidth(out) > max_px)
 			{
-				if (i > 0)
-					out[i] = '\0';
+				i -= cl;
+				out[i] = '\0';
 				break;
 			}
-			i++;
+			idx += cl;
 		}
 	}
 }
@@ -891,7 +995,7 @@ CBrowserScreen::CBrowserScreen(Uint32 uMaxEntries)
 	if (uMaxEntries > 0 && uMaxEntries <= (Uint32)INT_MAX)
 		EnsureEntryCapacity((Int32)uMaxEntries);
 
-	m_SubMenu.SetTitle("File Menu");
+	m_SubMenu.SetTitle("\xe6\x96\x87\xe4\xbb\xb6\xe8\x8f\x9c\xe5\x8d\x95");  /* 文件菜单 */
 	m_SubMenu.SetEntries((char **)_MenuEntries);
 	m_SubMenu.SetMsgFunc(MenuEvent);
 	m_SubMenu.SetUserData(this);
@@ -1402,7 +1506,7 @@ void CBrowserScreen::Draw()
 		}
 		else if (CoverNoImage())
 		{
-			const Char *msg = "No Covers";
+			const Char *msg = "\xe6\x97\xa0\xe5\xb0\x81\xe9\x9d\xa2";  /* 无封面 */
 			FontColor4f(0.55f, 0.55f, 0.55f, 1.0f);
 			FontPrintf(BROWSER_COVER_X + (BROWSER_COVER_W - FontGetStrWidth(msg)) / 2,
 			           BROWSER_COVER_Y + BROWSER_COVER_H / 2 - 6, "%s", msg);
@@ -1735,14 +1839,30 @@ void CBrowserScreen::SetDir(const Char *pDir)
            smb: is a real iomanX filesystem and is mounted only on selection. */
         if (SmbSupportIsEnabled())
             AddEntry("smb:", BROWSER_ENTRYTYPE_DRIVE, 0);
-        /* USB/HD via BDM: cada pendrive, HD externo USB e o HD INTERNO
-           (FAT/exFAT, via ata_bd) viram uma unidade massN:.  A ordem
-           depende da deteccao, entao listamos algumas; as vazias so'
-           abrem sem conteudo. */
+        /* USB/HD via BDM: cada pendrive, HD externo USB e -- QUANDO o toggle
+           "ATA HDD (FAT/exFAT)" esta' LIGADO no Video Config -- o HD INTERNO
+           formatado em FAT/exFAT/MBR/GPT (via driver ATA-Assault:
+           usbhdfsd.irx embarcado) aparecem como unidades massN:.  A ordem
+           depende da deteccao (USB primeiro, ATA por ultimo = mass2 ou
+           mass3 se dois USBs tambem estiverem conectados); listamos as 2
+           primeiras pois elas cobrem USB em 99% dos casos, e qualquer
+           unidade adicional abre sem conteudo se a deteccao nao a achou.
+
+           NOTA: o HD interno APA (hdd0:/pfs0:) usa OUTRO toggle proprio
+           ("HDD Support (APA)") e tem sua propria entrada "hdd0:" abaixo.
+           Os dois modos de uso do HD interno sao mutuamente exclusivos
+           (ambos controlam o mesmo barramento ATA do DEV9). */
         if (MassStorageIsEnabled())
         {
             AddEntry("mass0:", BROWSER_ENTRYTYPE_DRIVE, 0);
             AddEntry("mass1:", BROWSER_ENTRYTYPE_DRIVE, 0);
+            /* Quando o ATA BDM Assault esta' ativo, o HD interno aparece
+               como uma unidade mass adicional.  Em setup padrao (0 USBs
+               conectados) ele cai em mass0 ou mass1; se 2 USBs + 1 ATA
+               estiverem presentes, o ATA sera' o mass2, entao listamos
+               mais uma entrada para cobrir esse caso comum. */
+            if (AtaBdmAssaultIsEnabled())
+                AddEntry("mass2:", BROWSER_ENTRYTYPE_DRIVE, 0);
         }
         /* HD interno (APA): so' listado se o usuario LIGOU o suporte a HDD
            nas configs.  A carga dos modulos (dev9/atad/hdd) e' preguicosa,

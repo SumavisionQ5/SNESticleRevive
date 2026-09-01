@@ -137,15 +137,17 @@ static const MainLoopStateManagerStorageT _MainLoop_StateManagerStorage[] =
         { "mc1:",   "mc1:/SNESticle/" },
         { "mmce0:", "mmce0:/SNESticle/" },
         { "mmce1:", "mmce1:/SNESticle/" },
-        { "Internal HDD", "hdd0:" }
+        { "\xe5\x86\x85\xe7\xbd\xae\xe7\xa1\xac\xe7\x9b\x98", "hdd0:" }	/* 内置硬盘 */
 };
 
 static Int32 _MainLoop_StateManagerStorageIndex =
         MAINLOOP_STATEMANAGER_MASS0;
-static char _MainLoop_StateManagerBrowseEntry[] = "Browse State Files";
+static char _MainLoop_StateManagerBrowseEntry[] =
+        "\xe6\xb5\x8f\xe8\xa7\x88\xe5\xad\x98\xe6\xa1\xa3\xe6\x96\x87\xe4\xbb\xb6";	/* 浏览存档文件 */
 static char _MainLoop_StateManagerStorageEntry[48];
 static char _MainLoop_StateManagerSlotEntry[32];
-static char _MainLoop_StateManagerResetEntry[] = "Ask Save Location Again";
+static char _MainLoop_StateManagerResetEntry[] =
+        "\xe9\x87\x8d\xe6\x96\xb0\xe9\x80\x89\xe6\x8b\xa9\xe5\xad\x98\xe6\xa1\xa3\xe4\xbd\x8d\xe7\xbd\xae";	/* 重新选择存档位置 */
 static char _MainLoop_StateManagerStatus[64];
 
 char *_MainLoopStateMenuEntries[] =
@@ -233,12 +235,12 @@ void _MainLoopStateMenuRefresh()
         _MainLoopStateManagerNormalizeStorage();
         pQuickTarget = MainLoopStateHasDeviceChoice()
                 ? MainLoopStateGetDeviceName()
-                : "Not chosen";
+                : "\xe6\x9c\xaa\xe9\x80\x89\xe6\x8b\xa9";	/* 未选择 */
 
         snprintf(
                 _MainLoop_StateManagerStorageEntry,
                 sizeof(_MainLoop_StateManagerStorageEntry),
-                "Storage: %s",
+                "\xe5\xad\x98\xe5\x82\xa8:%s",	/* 存储:%s */
                 _MainLoop_StateManagerStorage[
                         _MainLoop_StateManagerStorageIndex
                 ].pName
@@ -248,7 +250,7 @@ void _MainLoopStateMenuRefresh()
                 snprintf(
                         _MainLoop_StateManagerSlotEntry,
                         sizeof(_MainLoop_StateManagerSlotEntry),
-                        "Quick Slot: 1 (Auto)"
+                        "\xe5\xbf\xab\xe6\x8d\xb7\xe5\xad\x98\xe6\xa1\xa3\xe4\xbd\x8d:1 (\xe8\x87\xaa\xe5\x8a\xa8)"	/* 快捷存档位:1 (自动) */
                 );
         }
         else
@@ -256,7 +258,7 @@ void _MainLoopStateMenuRefresh()
                 snprintf(
                         _MainLoop_StateManagerSlotEntry,
                         sizeof(_MainLoop_StateManagerSlotEntry),
-                        "Quick Slot: %d",
+                        "\xe5\xbf\xab\xe6\x8d\xb7\xe5\xad\x98\xe6\xa1\xa3\xe4\xbd\x8d:%d",	/* 快捷存档位:%d */
                         (int)MainLoopStateGetSlot() + 1
                 );
         }
@@ -264,13 +266,13 @@ void _MainLoopStateMenuRefresh()
         snprintf(
                 _MainLoop_StateManagerStatus,
                 sizeof(_MainLoop_StateManagerStatus),
-                "Quick target: %s",
+                "\xe5\xbf\xab\xe6\x8d\xb7\xe7\x9b\xae\xe6\xa0\x87:%s",	/* 快捷目标:%s */
                 pQuickTarget
         );
         _MainLoop_pStateScreen->SetText(0, _MainLoop_StateManagerStatus);
-        _MainLoop_pStateScreen->SetText(1, "X: open  SELECT: file menu");
-        _MainLoop_pStateScreen->SetText(2, "Delete removes both state banks");
-        _MainLoop_pStateScreen->SetText(3, "HDD: choose partition first");
+        _MainLoop_pStateScreen->SetText(1, "\xe2\x97\x8b:\xe6\x89\x93\xe5\xbc\x80  SELECT:\xe6\x96\x87\xe4\xbb\xb6\xe8\x8f\x9c\xe5\x8d\x95");
+        _MainLoop_pStateScreen->SetText(2, "\xe5\x88\xa0\xe9\x99\xa4\xe5\xb0\x86\xe6\xb8\x85\xe9\x99\xa4\xe4\xb8\xa4\xe4\xb8\xaa\xe5\xad\x98\xe6\xa1\xa3");
+        _MainLoop_pStateScreen->SetText(3, "\xe7\xa1\xac\xe7\x9b\x98:\xe8\xaf\xb7\xe5\x85\x88\xe9\x80\x89\xe6\x8b\xa9\xe5\x88\x86\xe5\x8c\xba");
 }
 
 int _MainLoopStateMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
@@ -340,11 +342,15 @@ int _MainLoopStateMenuEvent(Uint32 Type, Uint32 Parm1, void *Parm2)
         return 0;
 }
 
-static char _MainLoop_StateDeviceAutoEntry[] = "Auto";
-static char _MainLoop_StateDeviceUSBEntry[] = "USB / mass";
-static char _MainLoop_StateDeviceMCEntry[] = "Memory Card";
+static char _MainLoop_StateDeviceAutoEntry[] =
+        "\xe8\x87\xaa\xe5\x8a\xa8";	/* 自动 */
+static char _MainLoop_StateDeviceUSBEntry[] =
+        "U\xe7\x9b\x98 / mass";	/* U盘 / mass */
+static char _MainLoop_StateDeviceMCEntry[] =
+        "\xe8\xae\xb0\xe5\xbf\x86\xe5\x8d\xa1";	/* 记忆卡 */
 static char _MainLoop_StateDeviceMMCEEntry[] = "MMCE";
-static char _MainLoop_StateDeviceHDDEntry[] = "Internal HDD";
+static char _MainLoop_StateDeviceHDDEntry[] =
+        "\xe5\x86\x85\xe7\xbd\xae\xe7\xa1\xac\xe7\x9b\x98";	/* 内置硬盘 */
 static char *_MainLoop_StateDeviceEntries[MAINLOOP_STATEDEVICE_NUM + 1];
 static MainLoopStateDeviceE
         _MainLoop_StateDeviceMap[MAINLOOP_STATEDEVICE_NUM];
@@ -428,16 +434,16 @@ void _MainLoopStateDevicePromptOpen()
         _MainLoop_pStateDeviceScreen->SetSelection(0);
         _MainLoop_pStateDeviceScreen->SetText(
                 0,
-                "Choose quick-save location"
+                "\xe9\x80\x89\xe6\x8b\xa9\xe5\xbf\xab\xe9\x80\x9f\xe5\xad\x98\xe6\xa1\xa3\xe4\xbd\x8d\xe7\xbd\xae"
         );
         _MainLoop_pStateDeviceScreen->SetText(
                 1,
-                "X: choose, save, return"
+                "\xe2\x97\x8b:\xe9\x80\x89\xe6\x8b\xa9/\xe4\xbf\x9d\xe5\xad\x98/\xe8\xbf\x94\xe5\x9b\x9e"
         );
-        _MainLoop_pStateDeviceScreen->SetText(2, "Circle: cancel");
+        _MainLoop_pStateDeviceScreen->SetText(2, "X:\xe5\x8f\x96\xe6\xb6\x88");
         _MainLoop_pStateDeviceScreen->SetText(
                 3,
-                "Change later in State Manager"
+                "\xe4\xb9\x8b\xe5\x90\x8e\xe5\x8f\xaf\xe5\x9c\xa8\xe5\xad\x98\xe6\xa1\xa3\xe7\xae\xa1\xe7\x90\x86\xe4\xb8\xad\xe4\xbf\xae\xe6\x94\xb9"
         );
 
         _MainLoop_StateDevicePreviousScreen = _MainLoop_pScreen;
@@ -579,15 +585,15 @@ void _MainLoopMemCardFormatPromptOpen(
         );
         _MainLoop_pMemCardFormatScreen->SetText(
                 1,
-                "FORMATTING ERASES THE ENTIRE CARD"
+                "\xe6\xa0\xbc\xe5\xbc\x8f\xe5\x8c\x96\xe5\xb0\x86\xe6\xb8\x85\xe9\x99\xa4\xe6\x95\xb4\xe4\xb8\xaa\xe8\xae\xb0\xe5\xbf\x86\xe5\x8d\xa1"
         );
         _MainLoop_pMemCardFormatScreen->SetText(
                 2,
-                "Select YES, then press X"
+                "\xe9\x80\x89\xe6\x8b\xa9YES\xef\xbc\x8c\xe7\x84\xb6\xe5\x90\x8e\xe6\x8c\x89\xe2\x97\x8b"
         );
         _MainLoop_pMemCardFormatScreen->SetText(
                 3,
-                "Circle: cancel safely"
+                "X:\xe5\xae\x89\xe5\x85\xa8\xe5\x8f\x96\xe6\xb6\x88"
         );
 
         if (_MainLoop_MemCardFormatResumeGame)
@@ -643,7 +649,7 @@ int _MainLoopMemCardFormatMenuEvent(
                 );
                 _MainLoop_pMemCardFormatScreen->SetText(
                         3,
-                        "Format failed - Circle: cancel"
+                        "Format failed - X: cancel"
                 );
                 return 1;
         }

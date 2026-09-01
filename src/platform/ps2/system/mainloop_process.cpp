@@ -19,6 +19,7 @@
 #include "mainloop_state.h"
 #include "mainloop_exec.h"
 #include "mainloop_iop.h"
+#include "mainloop_safe_frameskip.h"
 
 #include "types.h"
 #include "console.h"
@@ -27,6 +28,7 @@
 #include "rendersurface.h"
 #include "mixbuffer.h"
 #include "prof.h"
+#include "sndbglog.h"
 #include "emusys.h"
 #include "emumovie.h"
 
@@ -225,7 +227,27 @@ Bool MainLoopProcess()
             }
             else
             {
-                _ExecuteSnes(pSurface, pMixBuffer, &Input, eMode);
+				/* Recover after missed host VBlanks by running the missing SNES
+				   frames without video before drawing the newest one.  Unlike merely
+				   presenting the old texture, these hidden frames do not perform a
+				   GS flip/wait, so CPU, SPC and input can regain real-time cadence. */
+				Bool bFrameskipAllowed =
+					(NetInput.eGameState == NETPLAY_GAMESTATE_IDLE &&
+					 !s_pMovieClip->IsPlaying() &&
+					 !s_pMovieClip->IsRecording()) ? TRUE : FALSE;
+				Uint32 uCatchupFrames =
+					MainLoopSafeFrameskipTake(bFrameskipAllowed);
+				for (Uint32 uCatchup = 0; uCatchup < uCatchupFrames; ++uCatchup)
+				{
+#if SNDBG_LOG
+					g_DbgVideoSkippedFrames++;
+#endif
+					_ExecuteSnes(NULL, pMixBuffer, &Input, eMode);
+				}
+#if SNDBG_LOG
+				g_DbgVideoRenderedFrames++;
+#endif
+				_ExecuteSnes(pSurface, pMixBuffer, &Input, eMode);
             }
 		    _iframetex^=1;
         }

@@ -59,6 +59,32 @@ void SnesDMAWritePPUPort(SnesPPU *pPPU, Uint32 uPort, Uint8 uData)
 	pPPU->Write8(0x2100 + (uPort & 0xFF), uData);
 }
 
+/* HDMA A->B para $2100-$213F termina exatamente na mesma fila usada por
+   SnesSystem::Write2000(). Enfileirar a mesma tupla aqui evita o despacho
+   generico de banco/trap para cada byte, sem alterar ordem, scanline ou os
+   ciclos emulados. Fila cheia retorna FALSE e preserva o caminho original,
+   que sincroniza o PPU e tenta novamente. */
+static _INLINE Bool SnesHDMATryQueuePPUWrite(
+	SnesPPU *pPPU, Uint32 uLine, Uint8 uPortB, Uint8 uData)
+{
+	if (uPortB < 0x40)
+		/* O fallback generico contabiliza a unica falha real da fila. */
+		return pPPU->EnqueueWrite(
+			uLine, 0x2100u | uPortB, uData, FALSE);
+	return FALSE;
+}
+
+/* SNCPURead8 lives in a separate C translation unit, so GCC cannot inline its
+   very small direct-memory fast path into the per-scanline HDMA loops.  Keep
+   trap semantics identical while avoiding thousands of calls per second for
+   ordinary ROM/WRAM table reads. */
+static _INLINE Uint8 SnesHDMARead8(SNCpuT *pCPU, Uint32 uAddr)
+{
+	SNCpuBankT *pBank = &pCPU->Bank[uAddr >> SNCPU_BANK_SHIFT];
+	Uint8 *pMem = pBank->pMem;
+	return pMem ? pMem[uAddr] : pBank->pReadTrapFunc(pCPU, uAddr);
+}
+
 #if SNDBG_DEEP
 struct SNDmaOAMCaptureT
 {
@@ -766,7 +792,7 @@ void SnesDMAC::BeginHDMA()
 
 		pChan = &m_Channels[uChan];
 		pChan->a2ax = pChan->a1tx;
-		pChan->ntlrx = SNCPURead8(m_pCPU,
+		pChan->ntlrx = SnesHDMARead8(m_pCPU,
 			(Uint16)pChan->a2ax | (pChan->a1bx << 16));
 		SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW);
 		pChan->a2ax++;
@@ -777,7 +803,7 @@ void SnesDMAC::BeginHDMA()
 
 		if (pChan->dmapx & 0x40)
 		{
-			uLow = SNCPURead8(m_pCPU,
+			uLow = SnesHDMARead8(m_pCPU,
 				(Uint16)pChan->a2ax | (pChan->a1bx << 16));
 			SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW);
 			pChan->a2ax++;
@@ -790,7 +816,7 @@ void SnesDMAC::BeginHDMA()
 			}
 			else
 			{
-				pChan->dasx = uLow | (SNCPURead8(m_pCPU,
+				pChan->dasx = uLow | (SnesHDMARead8(m_pCPU,
 					(Uint16)pChan->a2ax | (pChan->a1bx << 16)) << 8);
 				SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW);
 				pChan->a2ax++;
@@ -799,7 +825,7 @@ void SnesDMAC::BeginHDMA()
 	}
 }
 
-void SnesDMAC::ProcessHDMACh(Uint32 uChan)
+void SnesDMAC::ProcessHDMACh(Uint32 uChan, Uint32 uLine)
 {
 	SnesDMAChT *pChan;
 	Uint8 *pTransfer;
@@ -815,8 +841,8 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan)
 	for (Uint32 i = 0; i < nBytes; i++)
 	{
 		Uint32 uAddrA;
-		Uint32 uAddrB = 0x2100 |
-			(Uint8)(pChan->bbadx + pTransfer[i]);
+		Uint8 uPortB = (Uint8)(pChan->bbadx + pTransfer[i]);
+		Uint32 uAddrB = 0x2100 | uPortB;
 		Uint8 uData;
 
 		if (pChan->dmapx & 0x40)
@@ -826,16 +852,20 @@ void SnesDMAC::ProcessHDMACh(Uint32 uChan)
 
 		if (pChan->dmapx & 0x80)
 		{
-			uData = SNCPURead8(m_pCPU, uAddrB);
+			uData = SnesHDMARead8(m_pCPU, uAddrB);
 			SNCPUWrite8(m_pCPU, uAddrA, uData);
 		}
 		else
 		{
-			uData = SNCPURead8(m_pCPU, uAddrA);
-			SNCPUWrite8(m_pCPU, uAddrB, uData);
+			uData = SnesHDMARead8(m_pCPU, uAddrA);
+			if (!SnesHDMATryQueuePPUWrite(
+			        m_pPPU, uLine, uPortB, uData))
+			{
+				SNCPUWrite8(m_pCPU, uAddrB, uData);
+			}
 #if SNDBG_LOG
 			{
-				Uint32 uPort = uAddrB & 0xFF;
+				Uint32 uPort = uPortB;
 				if (uPort >= 0x0D && uPort <= 0x14)
 					g_DbgHDMAScrollBytes++;
 				else if (uPort == 0x22)
@@ -880,7 +910,7 @@ void SnesDMAC::ProcessMDMA()
     }
 }
 
-void SnesDMAC::ProcessHDMA()
+void SnesDMAC::ProcessHDMA(Uint32 uLine)
 {
 	Uint8 uActive = m_HDMAEnable & ~m_HDMAEnded;
 
@@ -904,7 +934,7 @@ void SnesDMAC::ProcessHDMA()
 #if SNDBG_LOG
 			g_DbgHDMATransferChannels++;
 #endif
-			ProcessHDMACh(uChan);
+			ProcessHDMACh(uChan, uLine);
 		}
 	}
 
@@ -935,7 +965,7 @@ void SnesDMAC::ProcessHDMA()
 
 		/* The S-CPU performs this table read on every active scanline.  Its
 		   value is discarded until the seven-bit line counter reaches zero. */
-		uNewCounter = SNCPURead8(m_pCPU,
+		uNewCounter = SnesHDMARead8(m_pCPU,
 			(Uint16)pChan->a2ax | (pChan->a1bx << 16));
 		SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW);
 
@@ -951,7 +981,7 @@ void SnesDMAC::ProcessHDMA()
 					!((m_HDMAEnable & ~m_HDMAEnded) & uHigherMask);
 				Uint8 uLow;
 
-				uLow = SNCPURead8(m_pCPU,
+				uLow = SnesHDMARead8(m_pCPU,
 					(Uint16)pChan->a2ax | (pChan->a1bx << 16));
 				SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW);
 				pChan->a2ax++;
@@ -964,7 +994,7 @@ void SnesDMAC::ProcessHDMA()
 				}
 				else
 				{
-					pChan->dasx = uLow | (SNCPURead8(m_pCPU,
+					pChan->dasx = uLow | (SnesHDMARead8(m_pCPU,
 						(Uint16)pChan->a2ax |
 						(pChan->a1bx << 16)) << 8);
 					SNCPUConsumeCycles(m_pCPU, SNCPU_CYCLE_SLOW);

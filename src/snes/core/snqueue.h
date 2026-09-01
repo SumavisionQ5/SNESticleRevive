@@ -3,6 +3,7 @@
 #define _SNQUEUE_H
 
 #define SNQUEUE_SIZE (512)
+#define SNPPU_QUEUE_SIZE (4096)
 
 struct SNQueueElementT
 {
@@ -12,34 +13,33 @@ struct SNQueueElementT
 	Uint8	uPad;
 };
 
-class SNQueue
+template <Int32 t_nSize>
+class SNQueueT
 {
 public:
-    SNQueue() 
+    SNQueueT()
     {
         Reset();
     }
 
 	inline void Reset()
 	{
-		m_iHead = m_iTail = 0;
+		m_iHead = m_iTail = m_nCount = 0;
 	}
 
 	inline Bool IsEmpty()
 	{
-		return m_iHead == m_iTail;
+		return m_nCount == 0;
 	}
 
 	inline Bool Enqueue(Uint32 uCycle, Uint32 uAddr, Uint8 uData)
 	{
-		if (IsEmpty())
+		if (m_nCount < t_nSize)
 		{
-			Reset();
-		}
-
-		if (m_iTail < SNQUEUE_SIZE)
-		{
-			SNQueueElementT *pElement = &m_Elements[m_iTail++];
+			SNQueueElementT *pElement = &m_Elements[m_iTail];
+			if (++m_iTail == t_nSize)
+				m_iTail = 0;
+			m_nCount++;
 
 			// enqueue write
 			pElement->uCycle = uCycle;
@@ -56,18 +56,26 @@ public:
 	inline SNQueueElementT	*Dequeue(Uint32 uCycle)
 	{
 		// dequeue element only if it is earlier than cycle time given
-		if (m_iHead < m_iTail && (uCycle > m_Elements[m_iHead].uCycle))
+		if (m_nCount > 0 && (uCycle > m_Elements[m_iHead].uCycle))
 		{
-			return &m_Elements[m_iHead++];
+			SNQueueElementT *pElement = &m_Elements[m_iHead];
+			if (++m_iHead == t_nSize)
+				m_iHead = 0;
+			m_nCount--;
+			return pElement;
 		}
 		return NULL;
  	}
 
 	inline SNQueueElementT	*Dequeue()
 	{
-		if (m_iHead < m_iTail)
+		if (m_nCount > 0)
 		{
-			return &m_Elements[m_iHead++];
+			SNQueueElementT *pElement = &m_Elements[m_iHead];
+			if (++m_iHead == t_nSize)
+				m_iHead = 0;
+			m_nCount--;
+			return pElement;
 		}
 		return NULL;
 	}
@@ -75,8 +83,15 @@ public:
 private:
     Int32			m_iHead;	// current read position within write queue
     Int32			m_iTail;	// current write position within write queue
-    SNQueueElementT	m_Elements[SNQUEUE_SIZE];
+	Int32           m_nCount;
+	SNQueueElementT	m_Elements[t_nSize];
 
 };
+
+/* SPC queues retain the original footprint.  Raster-heavy games can issue
+   more than two thousand PPU writes in one frame, so the PPU gets a separate
+   ring large enough to avoid forced mid-frame flushes. */
+typedef SNQueueT<SNQUEUE_SIZE> SNQueue;
+typedef SNQueueT<SNPPU_QUEUE_SIZE> SNPPUQueue;
 
 #endif
